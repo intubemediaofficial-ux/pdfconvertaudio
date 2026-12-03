@@ -1428,6 +1428,8 @@ import uuid
 from urllib.parse import quote as url_quote
 
 YTDLP = os.environ.get("YTDLP_BIN", "/opt/ytdl/venv/bin/yt-dlp")
+# YouTube bot-checks the server IP; route yt-dlp through a proxy (e.g. local Cloudflare WARP SOCKS) when set.
+YTDLP_NET = ["--proxy", os.environ["YTDLP_PROXY"]] if os.environ.get("YTDLP_PROXY") else []
 DL_DIR = Path(os.environ.get("DL_DIR", "/var/cache/ytdl"))
 DL_TTL = 3 * 3600
 DL_PREFETCH_TTL = 30 * 60
@@ -1478,7 +1480,7 @@ async def _ytdlp_json_once(vid: str) -> dict:
 
 async def _ytdlp_json_run(vid: str) -> dict:
     proc = await asyncio.create_subprocess_exec(
-        YTDLP, "-J", "--no-warnings", "--no-playlist", "--ignore-no-formats-error", f"https://www.youtube.com/watch?v={vid}",
+        YTDLP, *YTDLP_NET, "-J", "--no-warnings", "--no-playlist", "--ignore-no-formats-error", f"https://www.youtube.com/watch?v={vid}",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
@@ -1683,7 +1685,7 @@ async def _dl_attempt(jid: str, vid: str, kind: str, quality: str, attempt: int)
     job["state"] = "downloading"
     job["percent"] = 0
     proc = await asyncio.create_subprocess_exec(
-        YTDLP, *_dl_args(kind, quality, outdir), f"https://www.youtube.com/watch?v={vid}",
+        YTDLP, *YTDLP_NET, *_dl_args(kind, quality, outdir), f"https://www.youtube.com/watch?v={vid}",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )
     job["proc"] = proc

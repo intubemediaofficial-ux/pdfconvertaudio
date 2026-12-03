@@ -1488,8 +1488,11 @@ async def _ytdlp_json_run(vid: str) -> dict:
     except asyncio.TimeoutError:
         proc.kill()
         raise HTTPException(504, "YouTube took too long to answer. Please try again.")
+    msg = err.decode(errors="ignore")
+    if "not a bot" in msg:
+        print(f"yt-dlp info {vid} bot-check: {msg[-300:]}", flush=True)
+        raise HTTPException(503, "YouTube is busy right now. Please try again in a minute.")
     if proc.returncode != 0:
-        msg = err.decode(errors="ignore")
         print(f"yt-dlp info {vid} failed: {msg[-600:]}", flush=True)
         if "Private video" in msg or "Video unavailable" in msg:
             raise HTTPException(404, "This video is private or unavailable.")

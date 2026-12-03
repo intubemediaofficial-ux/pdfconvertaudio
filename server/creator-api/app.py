@@ -1428,6 +1428,8 @@ import uuid
 from urllib.parse import quote as url_quote
 
 YTDLP = os.environ.get("YTDLP_BIN", "/opt/ytdl/venv/bin/yt-dlp")
+# YouTube bot-checks the server IP; route yt-dlp through a proxy (e.g. local Cloudflare WARP SOCKS) when set.
+YTDLP_NET = ["--proxy", os.environ["YTDLP_PROXY"]] if os.environ.get("YTDLP_PROXY") else []
 DL_DIR = Path(os.environ.get("DL_DIR", "/var/cache/ytdl"))
 DL_TTL = 3 * 3600
 DL_PREFETCH_TTL = 30 * 60
@@ -1478,7 +1480,7 @@ async def _ytdlp_json_once(vid: str) -> dict:
 
 async def _ytdlp_json_run(vid: str) -> dict:
     proc = await asyncio.create_subprocess_exec(
-        YTDLP, "-J", "--no-warnings", "--no-playlist", "--ignore-no-formats-error", f"https://www.youtube.com/watch?v={vid}",
+        YTDLP, *YTDLP_NET, "-J", "--no-warnings", "--no-playlist", "--ignore-no-formats-error", f"https://www.youtube.com/watch?v={vid}",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
@@ -1486,8 +1488,11 @@ async def _ytdlp_json_run(vid: str) -> dict:
     except asyncio.TimeoutError:
         proc.kill()
         raise HTTPException(504, "YouTube took too long to answer. Please try again.")
+    msg = err.decode(errors="ignore")
+    if "not a bot" in msg:
+        print(f"yt-dlp info {vid} bot-check: {msg[-300:]}", flush=True)
+        raise HTTPException(503, "YouTube is busy right now. Please try again in a minute.")
     if proc.returncode != 0:
-        msg = err.decode(errors="ignore")
         print(f"yt-dlp info {vid} failed: {msg[-600:]}", flush=True)
         if "Private video" in msg or "Video unavailable" in msg:
             raise HTTPException(404, "This video is private or unavailable.")
@@ -1683,7 +1688,7 @@ async def _dl_attempt(jid: str, vid: str, kind: str, quality: str, attempt: int)
     job["state"] = "downloading"
     job["percent"] = 0
     proc = await asyncio.create_subprocess_exec(
-        YTDLP, *_dl_args(kind, quality, outdir), f"https://www.youtube.com/watch?v={vid}",
+        YTDLP, *YTDLP_NET, *_dl_args(kind, quality, outdir), f"https://www.youtube.com/watch?v={vid}",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )
     job["proc"] = proc

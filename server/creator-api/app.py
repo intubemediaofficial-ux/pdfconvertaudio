@@ -2517,7 +2517,9 @@ async def studio_distribution(request: Request, body: dict):
         raise HTTPException(400, "Please enter a valid email address.")
     if not body.get("rights"):
         raise HTTPException(400, "Please confirm that you own the rights to this music.")
-    link = clean(body.get("link"), 400)
+    link = clean(body.get("link"), 2001)
+    if len(link) > 2000:
+        raise HTTPException(400, "The audio link is too long. Please use a shorter share link.")
     if link and not re.match(r"^https?://", link):
         raise HTTPException(400, "The audio link must start with http:// or https://")
     rtype = body.get("releaseType") if body.get("releaseType") in ("Single", "EP", "Album") else "Single"

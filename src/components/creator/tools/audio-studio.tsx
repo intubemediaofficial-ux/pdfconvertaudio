@@ -1043,7 +1043,7 @@ export function RemixVariations() {
 
 // ---------------------------------------------------------------- 7. Suno Downloader
 
-type SunoInfo = { id: string; title: string; artist: string; handle: string; cover: string; tags: string; duration?: number; model: string; audio: boolean };
+type SunoInfo = { id: string; title: string; artist: string; handle: string; cover: string; tags: string; duration?: number; model: string; audio: boolean; share?: string };
 
 export function SunoDownloader() {
   const [url, setUrl] = useState("");
@@ -1063,7 +1063,7 @@ export function SunoDownloader() {
       setBusy(false);
     }
   };
-  const file = (fmt: string) => (info ? apiUrl(`/studio/suno/file?id=${info.id}&fmt=${fmt}`) : "");
+  const file = (fmt: string) => (info ? apiUrl(`/studio/suno/file?id=${info.id}&fmt=${fmt}${info.share ? `&sh=${encodeURIComponent(info.share)}` : ""}`) : "");
   return (
     <Card className="space-y-5">
       <form onSubmit={(e) => { e.preventDefault(); look(url); }} className="flex flex-col sm:flex-row gap-3">
@@ -1072,7 +1072,7 @@ export function SunoDownloader() {
           onChange={(e) => setUrl(e.target.value)}
           onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (/suno\.com\//i.test(t)) { e.preventDefault(); setUrl(t); look(t); } }}
           className="input-field flex-1"
-          placeholder="Paste a suno.com song link, e.g. https://suno.com/song/…"
+          placeholder="Paste a suno.com song or share link, e.g. https://suno.com/s/…"
           inputMode="url"
         />
         <button type="submit" disabled={busy} className="btn-primary disabled:opacity-50">{busy ? "Reading…" : "Get song"}</button>
@@ -1098,7 +1098,7 @@ export function SunoDownloader() {
               <p className="text-xs text-gray-500">The first MP3/WAV download takes a few seconds while we convert the song.</p>
             ) : (
               <p className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800">
-                Suno only offers a protected stream for this song, not a public download, so we can&apos;t give you the audio file. The cover art and details above are free to download. If this is your song, open it on suno.com and use <b>⋯ → Download</b> (MP3/WAV) from your library.
+                Suno only plays this song as a protected stream and doesn&apos;t offer it as a public download, so we can&apos;t give you the audio file. The cover art and details above are free to download. If this is your song, sign in on suno.com, open it in your <b>Library</b> and use <b>⋯ → Download → MP3 Audio</b> (WAV needs a paid Suno plan).
               </p>
             )}
           </div>

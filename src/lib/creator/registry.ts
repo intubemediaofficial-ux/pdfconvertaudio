@@ -105,7 +105,7 @@ export const creatorTools: CreatorTool[] = [
   { slug: "track-analyzer", name: "Track Analyzer", icon: "🔬", category: STU, badge: "New", description: "BPM, key, LUFS, peak, spectrogram and intro length, plus a 15/30 s hook cutter for Reels." },
   { slug: "suno-lyrics-formatter", name: "Lyrics Formatter for Suno", icon: "📝", category: STU, badge: "New", description: "Add [Verse]/[Chorus] tags, clean lines, count syllables and fix Hindi/Hinglish spellings." },
   { slug: "remix-variations", name: "Remix Variations", icon: "🔀", category: STU, badge: "New", description: "Make 3 versions of your song with your own pitch, tempo, tone and EQ settings." },
-  { slug: "suno-downloader", name: "Suno Downloader", icon: "🎶", category: STU, badge: "New", description: "Paste a public suno.com link to get the cover art and song details, plus MP3/WAV when Suno offers a public file." },
+  { slug: "suno-downloader", name: "Suno Downloader", icon: "🎶", category: STU, badge: "New", description: "Paste a suno.com song or share link to get the cover art and song details, plus MP3/WAV when Suno offers a public file." },
   { slug: "music-distribution", name: "Release Your Music", icon: "🚀", category: STU, badge: "New", description: "Send your song to Spotify, Apple Music, JioSaavn, YouTube Music and more with Bainsla Music." },
 
   { slug: "podcast-title-generator", name: "Podcast Title Generator", icon: "🎙️", category: POD, description: "AI episode titles that make listeners press play." },

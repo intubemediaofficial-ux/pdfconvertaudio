@@ -2377,19 +2377,37 @@ async def studio_file(jid: str, name: str):
 SUNO_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-async def _suno_clip(url: str) -> dict:
+async def _suno_share_target(key: str) -> str:
+    """Song id that a suno.com/s/<key> share link opens, or "" if it opens none."""
+    ck = "suno-share:" + key
+    hit = cache_get(ck)
+    if hit is not None:
+        return hit
+    try:
+        r = await client.get(f"https://suno.com/s/{key}", follow_redirects=True, timeout=15)
+        m = SUNO_ID.search(str(r.url)) if r.status_code == 200 else None
+    except httpx.HTTPError:
+        raise HTTPException(502, "Suno didn't answer. Please try again.")
+    sid = m.group(0) if m else ""
+    cache_set(ck, sid, 1800)
+    return sid
+
+
+async def _suno_clip(url: str, share: str = "") -> dict:
     raw = (url or "").strip()
+    sm = re.match(r"^(https?://)?(www\.)?suno\.com/s/([\w-]{4,64})", raw)
+    share = share or (sm.group(3) if sm else "") or next(iter(re.findall(r"[?&]sh=([\w-]{4,64})", raw)), "")
+    if share and not re.fullmatch(r"[\w-]{4,64}", share):
+        share = ""
     m = SUNO_ID.search(raw)
-    if not m and re.match(r"^(https?://)?(www\.)?suno\.com/s/[\w-]+", raw):
-        try:
-            r = await client.get(raw if raw.startswith("http") else "https://" + raw, follow_redirects=True, timeout=15)
-            m = SUNO_ID.search(str(r.url)) or SUNO_ID.search(r.text[:20000])
-        except httpx.HTTPError:
-            m = None
-    if not m or ("suno" not in raw.lower() and not SUNO_ID.fullmatch(raw)):
+    shared_sid = await _suno_share_target(share) if share else ""
+    sid = m.group(0) if m else shared_sid
+    if not sid or ("suno" not in raw.lower() and not SUNO_ID.fullmatch(raw)):
         raise HTTPException(400, "Paste a suno.com song link, like https://suno.com/song/…")
-    sid = m.group(0)
-    hit = cache_get("suno:" + sid)
+    # A share link is the owner's permission to view that one song, even if it isn't public.
+    shared = bool(shared_sid) and shared_sid == sid
+    ck = "suno:" + sid + (":" + share if shared else "")
+    hit = cache_get(ck)
     if hit:
         return hit
     try:
@@ -2401,8 +2419,10 @@ async def _suno_clip(url: str) -> dict:
     if r.status_code != 200:
         raise HTTPException(502, "Could not read this song from Suno. Please try again.")
     d = r.json()
-    if d.get("is_public") is False or d.get("is_trashed") or d.get("status") != "complete":
-        raise HTTPException(404, "This song is private or not finished yet.")
+    if d.get("is_trashed") or d.get("status") != "complete":
+        raise HTTPException(404, "This song is deleted or not finished yet.")
+    if d.get("is_public") is False and not shared:
+        raise HTTPException(404, "This song is private. Paste its share link from Suno (Share → Copy link), or make the song public.")
     # Only plain public files. Suno's protected stream (encoded "m4a-opus" media_urls, "/api/forbidden"
     # audio_url) is not a download and is never decoded or worked around.
     audio = d.get("audio_url") or ""
@@ -2414,8 +2434,8 @@ async def _suno_clip(url: str) -> dict:
     info = {"id": sid, "title": d.get("title") or "Untitled", "artist": d.get("display_name") or d.get("handle") or "",
             "handle": d.get("handle") or "", "cover": d.get("image_large_url") or d.get("image_url") or "",
             "tags": d.get("display_tags") or meta.get("tags", "")[:200], "duration": meta.get("duration"),
-            "model": d.get("major_model_version") or "", "audio": audio}
-    cache_set("suno:" + sid, info, 1800)
+            "model": d.get("major_model_version") or "", "audio": audio, "share": share if shared else ""}
+    cache_set(ck, info, 1800)
     return info
 
 
@@ -2429,10 +2449,10 @@ _suno_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 @app.get("/studio/suno/file")
-async def studio_suno_file(id: str, fmt: str = "mp3"):
-    if fmt not in ("mp3", "wav", "cover") or not SUNO_ID.fullmatch(id or ""):
+async def studio_suno_file(id: str, fmt: str = "mp3", sh: str = ""):
+    if fmt not in ("mp3", "wav", "cover") or not SUNO_ID.fullmatch(id or "") or (sh and not re.fullmatch(r"[\w-]{4,64}", sh)):
         raise HTTPException(400, "Bad request.")
-    info = await _suno_clip(id)
+    info = await _suno_clip(id, sh)
     name = re.sub(r"[^\w .()-]+", "_", info["title"].encode("ascii", "ignore").decode()).strip()[:80] or "suno-song"
     if fmt == "cover":
         if not info["cover"]:

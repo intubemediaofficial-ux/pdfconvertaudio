@@ -2179,10 +2179,10 @@ async def _probe_seconds(path: Path) -> float:
         return 0.0
 
 
-async def _loudness(path: Path) -> dict:
+async def _loudness(path: Path, target: float = -14.0, tp: float = -1.0) -> dict:
     """Integrated loudness (LUFS) and true peak (dBTP) via ffmpeg loudnorm analysis."""
     proc = await asyncio.create_subprocess_exec("ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
-                                                "loudnorm=I=-14:TP=-1:LRA=11:print_format=json", "-f", "null", "-",
+                                                f"loudnorm=I={target}:TP={tp}:LRA=11:print_format=json", "-f", "null", "-",
                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     _, err = await asyncio.wait_for(proc.communicate(), 300)
     m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", err.decode(errors="ignore"))
@@ -2307,7 +2307,7 @@ async def _master_run(jid: str, src: Path, preset: str, target: float):
             if code != 0:
                 print(f"master {jid} chain failed: {tail[-500:]}", flush=True)
                 return _studio_fail(jid, "Mastering failed. Please try another file.")
-            m = await _loudness(tmp)
+            m = await _loudness(tmp, target, -1.2)
             j["percent"] = 60
             ln = (f"loudnorm=I={target}:TP=-1.2:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
                   f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")

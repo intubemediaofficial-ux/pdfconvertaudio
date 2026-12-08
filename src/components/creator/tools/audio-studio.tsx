@@ -359,8 +359,8 @@ export function MasteringStudio() {
 
 type Measure = { input_i: string; input_tp: string; input_lra: string; input_thresh: string; target_offset: string };
 
-async function measureLoudness(file: Blob): Promise<Measure> {
-  const log = await ffmpegLog(file, ["-vn", "-af", "loudnorm=I=-14:TP=-1:LRA=11:print_format=json"]);
+async function measureLoudness(file: Blob, target: number): Promise<Measure> {
+  const log = await ffmpegLog(file, ["-vn", "-af", `loudnorm=I=${target}:TP=-1:LRA=11:print_format=json`]);
   const m = log.match(/\{[^{}]*"input_i"[^{}]*\}/);
   if (!m) throw new Error("Could not measure loudness.");
   return JSON.parse(m[0]);
@@ -388,7 +388,7 @@ export function AudioNormalizer() {
       if (rows[i].state === "done") continue;
       patch(i, { state: "working", error: undefined });
       try {
-        const m = await measureLoudness(rows[i].file);
+        const m = await measureLoudness(rows[i].file, t);
         if (!Number.isFinite(Number(m.input_i)) || Number(m.input_i) < -70) throw new Error("This file is silent.");
         const ln = `loudnorm=I=${t}:TP=-1:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`;
         const out = await ffmpegRun([{ name: "input", data: rows[i].file }], ["-i", "input", "-vn", "-af", `${ln},aresample=44100`, ...(fmt === "mp3" ? ["-c:a", "libmp3lame", "-b:a", "320k"] : codecArgs("wav"))], `output.${fmt}`);

@@ -2324,11 +2324,11 @@ async def _stems_run(jid: str, src: Path, stems: int):
                     outs.append({"file": f"{key}.mp3", "label": _STEM_LABELS[key], "size": (d / f"{key}.mp3").stat().st_size})
             shutil.rmtree(d / "out", ignore_errors=True)
             wav.unlink(missing_ok=True)
-            src.unlink(missing_ok=True)
             if not outs:
                 return _studio_fail(jid, "Separation failed. Please try another file.")
             j.update(state="done", percent=100, outputs=outs, finished=time.time())
             _job_save(jid)
+            src.unlink(missing_ok=True)
     except _Interrupted:
         print(f"stems {jid} interrupted by shutdown; will resume", flush=True)
     except Exception as e:  # noqa: BLE001
@@ -2383,13 +2383,13 @@ async def _master_run(jid: str, src: Path, preset: str, target: float):
             mp3 = d / "mastered.mp3"
             await _run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "libmp3lame", "-b:a", "320k", str(mp3)], 600)
             after = await _loudness(wav)
-            src.unlink(missing_ok=True)
             outs = [{"file": "mastered.mp3", "label": "MP3 320 kbps", "size": mp3.stat().st_size},
                     {"file": "mastered.wav", "label": "WAV 16-bit", "size": wav.stat().st_size}]
             j.update(state="done", percent=100, outputs=outs, finished=time.time(),
                      report={"beforeLufs": float(before["input_i"]), "beforeTp": float(before["input_tp"]),
                              "afterLufs": float(after["input_i"]), "afterTp": float(after["input_tp"])})
             _job_save(jid)
+            src.unlink(missing_ok=True)
     except _Interrupted:
         print(f"master {jid} interrupted by shutdown; will resume", flush=True)
     except Exception as e:  # noqa: BLE001

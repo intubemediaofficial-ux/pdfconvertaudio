@@ -170,6 +170,19 @@ export default function AdminPage() {
             </div>
           </div>
         ))}
+        {dist && dist.items.length < dist.total && (
+          <button
+            type="button"
+            onClick={() =>
+              apiGet<{ total: number; items: DistRequest[] }>("/admin/distribution", { page: Math.floor(dist.items.length / 50) + 1 })
+                .then((more) => setDist((d) => d && { total: more.total, items: [...d.items, ...more.items.filter((m) => !d.items.some((x) => x.id === m.id))] }))
+                .catch((e) => setErr((e as Error).message))
+            }
+            className="w-full rounded-2xl border border-gray-200 bg-white py-3 font-semibold text-gray-700 hover:border-purple-300"
+          >
+            Load more ({dist.total - dist.items.length} older)
+          </button>
+        )}
         {dist && !dist.items.length && <p className="rounded-2xl border border-gray-200 bg-white px-4 py-6 text-center text-gray-500">No distribution requests yet.</p>}
       </div>
 

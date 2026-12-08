@@ -845,7 +845,7 @@ function formatLyrics(raw: string, opts: { tags: boolean; roman: boolean; hingli
   let lines = raw.replace(/\r/g, "").split("\n").map(cleanLine);
   if (opts.roman) lines = lines.map(devToRoman);
   if (opts.hinglishFix) lines = lines.map((l) => l.split(" ").map((w) => { const k = w.toLowerCase().replace(/[^a-z]/g, ""); const r = HINGLISH[k]; return r && k === w.toLowerCase() ? r : r ? w.replace(new RegExp(k, "i"), r) : w; }).join(" "));
-  if (opts.hyphen) lines = lines.map((l) => (/[\u0900-\u097F]/.test(l) ? l : l.split(" ").map(hyphenate).join(" ")));
+  if (opts.hyphen) lines = lines.map((l) => (/[\u0900-\u097F]/.test(l) || TAG.test(l) || /^\s*\[.*\]\s*$/.test(l) ? l : l.split(" ").map(hyphenate).join(" ")));
   if (opts.capital) lines = lines.map((l) => l.replace(/^([a-z])/, (c) => c.toUpperCase()));
   const blocks: { tag?: string; lines: string[] }[] = [];
   let cur: { tag?: string; lines: string[] } = { lines: [] };

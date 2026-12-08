@@ -90,6 +90,7 @@ export default function HomeClient({ h1, faqs }: { h1: string; faqs: [string, st
   const pdf = tools.filter((t) => pdfGroups.includes(t.category)).map(fromTool);
   const audioBase = tools.filter((t) => t.category === "Audio Converter").map(fromTool);
   const audioCreator = creatorTools.filter((t) => t.category === "Audio & Sound Tools").map(fromCreator);
+  const audioStudio = creatorTools.filter((t) => t.category === "Audio Studio").map(fromCreator);
   const imageTools = [
     ...tools.filter((t) => t.category === "Image Tools").map(fromTool),
     ...creatorTools.filter((t) => t.category === "Image Tools").map(fromCreator),
@@ -269,6 +270,7 @@ export default function HomeClient({ h1, faqs }: { h1: string; faqs: [string, st
         <div className="aurora opacity-60" />
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-white">
           <SectionHead eyebrow="Audio Studio" title="Convert, cut and transform audio" desc="MP3, WAV, MP4 converters plus cutter, joiner, pitch, BPM, 8D, voice changer and more. Runs locally with no upload." href="/audio-tools" cta="All audio tools" />
+          <Group title="Audio Studio" icon="🎚️" items={audioStudio} />
           <Group title="Converters" icon="🎵" items={audioBase} />
           <Group title="Edit & effects" icon="🎛️" items={audioCreator} />
         </div>

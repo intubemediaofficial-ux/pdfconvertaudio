@@ -13,6 +13,7 @@ const img = () => import("./tools/image");
 const ab = () => import("./tools/audio-basic");
 const ae = () => import("./tools/audio-edit");
 const pod = () => import("./tools/podcast");
+const stu = () => import("./tools/audio-studio");
 
 type Mod = Record<string, ComponentType>;
 const pick = (loader: () => Promise<unknown>, name: string) =>
@@ -67,6 +68,14 @@ const map: Record<string, ComponentType> = {
   "audio-joiner": pick(ae, "AudioJoiner"),
   "on-hold-audio-converter": pick(ae, "OnHoldConverter"),
   "8d-audio-converter": pick(ae, "EightD"),
+  "stem-splitter": pick(stu, "StemStudio"),
+  "audio-mastering": pick(stu, "MasteringStudio"),
+  "audio-normalizer": pick(stu, "AudioNormalizer"),
+  "track-analyzer": pick(stu, "TrackAnalyzer"),
+  "suno-lyrics-formatter": pick(stu, "LyricsFormatter"),
+  "remix-variations": pick(stu, "RemixVariations"),
+  "suno-downloader": pick(stu, "SunoDownloader"),
+  "music-distribution": pick(stu, "MusicDistribution"),
   "podcast-title-generator": pick(pod, "PodcastTitles"),
   "podcast-title-checker": pick(pod, "PodcastTitleChecker"),
   "spotify-podcast-earnings-calculator": pick(pod, "SpotifyEarnings"),

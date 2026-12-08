@@ -6,6 +6,8 @@ import { creatorTools } from "@/lib/creator/registry";
 
 export const metadata: Metadata = pageMetadata("/audio-tools");
 
+const studio = ["stem-splitter", "audio-mastering", "audio-normalizer", "track-analyzer", "suno-lyrics-formatter", "remix-variations", "suno-downloader", "music-distribution"];
+
 const groups: { title: string; slugs: string[] }[] = [
   { title: "🔄 Convert", slugs: ["on-hold-audio-converter"] },
   { title: "✂️ Edit", slugs: ["audio-cutter", "audio-joiner", "split-audio", "silence-remover", "reverse-audio", "audio-loop-maker", "audio-looper-extender"] },
@@ -41,10 +43,18 @@ export default function AudioTools() {
       <section className="bg-gradient-to-br from-purple-50 via-white to-pink-50 py-14 text-center">
         <div className="max-w-4xl mx-auto px-4">
           <h1 className="text-4xl sm:text-5xl font-extrabold text-gray-900 mb-4">Audio Tools</h1>
-          <p className="text-lg text-gray-500">Convert, cut, join, change pitch or BPM, add effects. Everything runs in your browser — files are never uploaded.</p>
+          <p className="text-lg text-gray-500">Convert, cut, join, change pitch or BPM, add effects. Most tools run in your browser. Stem Studio and Mastering use our server and delete files after 1 hour.</p>
         </div>
       </section>
       <div className="max-w-7xl mx-auto px-4 py-10 space-y-12">
+        <section id="audio-studio" className="rounded-3xl bg-gradient-to-br from-gray-900 via-purple-950 to-gray-900 p-5 sm:p-8 scroll-mt-24">
+          <div className="mb-6">
+            <div className="text-xs font-bold uppercase tracking-[0.2em] text-pink-300 mb-2">New</div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-white">🎚️ Audio Studio</h2>
+            <p className="text-gray-300 mt-2 max-w-3xl">Pro tools for music makers and Suno creators: split stems, master and normalize tracks, analyze BPM and key, format lyrics, make remix versions and release your music.</p>
+          </div>
+          <Grid items={studio.map(byslug)} />
+        </section>
         <section>
           <h2 className="text-2xl font-extrabold text-gray-900 mb-5">🔄 Convert</h2>
           <Grid items={[...converters, ...groups[0].slugs.map(byslug)]} />

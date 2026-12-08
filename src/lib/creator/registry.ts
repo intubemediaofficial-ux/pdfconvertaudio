@@ -15,6 +15,7 @@ export const creatorCategories = [
   "Engagement & Interaction",
   "Image Tools",
   "Audio & Sound Tools",
+  "Audio Studio",
   "Podcast Tools",
 ] as const;
 
@@ -28,6 +29,7 @@ export const categoryIcons: Record<CreatorCategory, string> = {
   "Engagement & Interaction": "🎉",
   "Image Tools": "🖼️",
   "Audio & Sound Tools": "🎙️",
+  "Audio Studio": "🎛️",
   "Podcast Tools": "🎤",
 };
 
@@ -39,6 +41,7 @@ const ENG: CreatorCategory = "Engagement & Interaction";
 const IMG: CreatorCategory = "Image Tools";
 const AUD: CreatorCategory = "Audio & Sound Tools";
 const POD: CreatorCategory = "Podcast Tools";
+const STU: CreatorCategory = "Audio Studio";
 
 export const creatorTools: CreatorTool[] = [
   { slug: "youtube-video-ideas-generator", name: "Video Ideas Generator", icon: "💡", category: SEO, badge: "Popular", description: "Get fresh, specific video ideas for any niche, with working titles and angles." },
@@ -95,6 +98,15 @@ export const creatorTools: CreatorTool[] = [
   { slug: "audio-joiner", name: "Audio Joiner / Merger", icon: "🔗", category: AUD, badge: "New", description: "Join several audio files in any order into one MP3." },
   { slug: "on-hold-audio-converter", name: "On Hold Audio Converter", icon: "☎️", category: AUD, badge: "New", description: "Format audio for phone systems, IVR and music-on-hold (8 kHz, μ-law, A-law)." },
   { slug: "8d-audio-converter", name: "8D Audio Converter", icon: "🎧", category: AUD, badge: "New", description: "Turn any song into rotating 8D audio for headphones." },
+
+  { slug: "stem-splitter", name: "Stem Studio (Vocal Remover)", icon: "🎚️", category: STU, badge: "New", description: "Split a song into vocals + instrumental, or 4 stems: vocals, drums, bass and other." },
+  { slug: "audio-mastering", name: "Mastering Studio", icon: "💿", category: STU, badge: "New", description: "Master your mix with Analog Warmth or Digital Precision, pick a LUFS target and compare A/B." },
+  { slug: "audio-normalizer", name: "Audio Normalizer (LUFS)", icon: "📏", category: STU, badge: "New", description: "Level up to 20 songs to −14, −11 or −9 LUFS with a true-peak limit and download a ZIP." },
+  { slug: "track-analyzer", name: "Track Analyzer", icon: "🔬", category: STU, badge: "New", description: "BPM, key, LUFS, peak, spectrogram and intro length, plus a 15/30 s hook cutter for Reels." },
+  { slug: "suno-lyrics-formatter", name: "Lyrics Formatter for Suno", icon: "📝", category: STU, badge: "New", description: "Add [Verse]/[Chorus] tags, clean lines, count syllables and fix Hindi/Hinglish spellings." },
+  { slug: "remix-variations", name: "Remix Variations", icon: "🔀", category: STU, badge: "New", description: "Make 3 versions of your song with your own pitch, tempo, tone and EQ settings." },
+  { slug: "suno-downloader", name: "Suno Downloader", icon: "🎶", category: STU, badge: "New", description: "Paste a public suno.com link to get the cover art and song details, plus MP3/WAV when Suno offers a public file." },
+  { slug: "music-distribution", name: "Release Your Music", icon: "🚀", category: STU, badge: "New", description: "Send your song to Spotify, Apple Music, JioSaavn, YouTube Music and more with Bainsla Music." },
 
   { slug: "podcast-title-generator", name: "Podcast Title Generator", icon: "🎙️", category: POD, description: "AI episode titles that make listeners press play." },
   { slug: "podcast-title-checker", name: "Podcast Title Checker", icon: "✅", category: POD, description: "Score an episode title and get better alternatives." },

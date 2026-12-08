@@ -60,7 +60,7 @@ _hits: dict[str, deque] = defaultdict(deque)
 async def rate_limit(request: Request, call_next):
     ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
     path = request.url.path
-    if path.startswith("/dl/status/"):  # cheap polling of a known job id
+    if path.startswith("/dl/status/") or path.startswith("/studio/job/"):  # cheap polling of a known job id
         return await call_next(request)
     limit = 20 if path.startswith("/ai/") else 6 if (path == "/sign/requests" and request.method == "POST") else 12 if (path.startswith("/auth/") and path != "/auth/logout" and request.method == "POST") else 90
     bucket = _hits[ip + ("auth-post" if limit == 12 else request.url.path[:4])]
@@ -2043,10 +2043,15 @@ async def admin_stats(request: Request):
         active7 = con.execute("SELECT COUNT(*) FROM users WHERE last_login > ?", (week,)).fetchone()[0]
         blocked = con.execute("SELECT COUNT(*) FROM users WHERE blocked = 1").fetchone()[0]
         counters = {r["name"]: r["value"] for r in con.execute("SELECT * FROM counters")}
+        dist_total = con.execute("SELECT COUNT(*) FROM dist_requests").fetchone()[0]
+        dist_new = con.execute("SELECT COUNT(*) FROM dist_requests WHERE status = 'new'").fetchone()[0]
     sign_total = sum(1 for p in SIGN_DIR.iterdir() if p.is_dir()) if SIGN_DIR.exists() else 0
     return {"users": users, "newUsers7d": new7, "activeUsers7d": active7, "blocked": blocked, "signRequests": sign_total,
             "downloads": counters.get("downloads", 0), "thumbnails": counters.get("thumbnails", 0),
-            "activeDownloads": sum(1 for j in _dl_jobs.values() if j.get("state") in ("queued", "downloading"))}
+            "activeDownloads": sum(1 for j in _dl_jobs.values() if j.get("state") in ("queued", "downloading")),
+            "studio": {t: counters.get("studio:" + t, 0) for t in sorted(STUDIO_TOOLS)},
+            "studioActive": sum(1 for j in _studio_jobs.values() if j["state"] in ("queued", "running")),
+            "distRequests": dist_total, "distNew": dist_new}
 
 
 @app.get("/admin/users")
@@ -2077,3 +2082,495 @@ async def admin_block(request: Request, uid: int, body: dict):
             con.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
         u = con.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
     return {"user": _public_user(u)}
+
+
+# ---------------------------------------------------------------- Audio Studio: stems, mastering, Suno links, distribution requests
+# Stems run Demucs (CPU) in its own venv, one job at a time; mastering runs server ffmpeg. Outputs live in STUDIO_DIR
+# and are removed STUDIO_TTL after they finish. Usage is counted in `counters` as "studio:<tool>".
+
+from fastapi.responses import FileResponse
+
+STUDIO_DIR = Path(os.environ.get("STUDIO_DIR", "/var/cache/audio-studio"))
+STUDIO_TTL = 3600
+STUDIO_MAX_BYTES = 40 * 1024 * 1024
+STUDIO_MAX_SECONDS = 10 * 60
+STUDIO_MAX_QUEUE = 8
+DEMUCS_PY = os.environ.get("DEMUCS_PY", "/opt/stems/venv/bin/python")
+DEMUCS_THREADS = os.environ.get("DEMUCS_THREADS", "3")
+STUDIO_TOOLS = {"stem-splitter", "audio-mastering", "audio-normalizer", "track-analyzer", "suno-lyrics-formatter",
+                "remix-variations", "suno-downloader", "music-distribution"}
+_studio_jobs: dict[str, dict] = {}
+_stem_sem = asyncio.Semaphore(1)
+_master_sem = asyncio.Semaphore(2)
+_STEM_LABELS = {"vocals": "Vocals", "no_vocals": "Instrumental", "drums": "Drums", "bass": "Bass", "other": "Other (melody)"}
+MASTER_PRESETS = {
+    # warm: gentle low shelf, softened top, slow glue compression, light saturation
+    "warmth": "highpass=f=25,bass=g=2.5:f=110:w=0.8,equalizer=f=3200:t=q:w=1.2:g=-1,treble=g=-0.5:f=12000,"
+              "acompressor=threshold=-18dB:ratio=2.5:attack=30:release=250:makeup=1.5,asoftclip=type=tanh:threshold=0.95,"
+              "extrastereo=m=1.1",
+    # precise: tighter low end, mud cut, crisp highs, faster compression, wider image
+    "precision": "highpass=f=30,equalizer=f=280:t=q:w=1:g=-1.5,bass=g=1:f=60:w=0.6,equalizer=f=4500:t=q:w=1:g=1,"
+                 "treble=g=2.5:f=9000,acompressor=threshold=-20dB:ratio=3:attack=10:release=120:makeup=1.5,"
+                 "extrastereo=m=1.25",
+}
+MASTER_TARGETS = {"-14": -14.0, "-11": -11.0, "-9": -9.0}
+
+
+def _studio_count(tool: str):
+    if tool in STUDIO_TOOLS:
+        count_event("studio:" + tool)
+
+
+def _studio_cleanup():
+    now = time.time()
+    for jid, j in list(_studio_jobs.items()):
+        if j["state"] in ("done", "error") and now - j.get("finished", now) > STUDIO_TTL:
+            shutil.rmtree(STUDIO_DIR / jid, ignore_errors=True)
+            _studio_jobs.pop(jid, None)
+    if STUDIO_DIR.exists():
+        for p in STUDIO_DIR.iterdir():
+            if p.name not in _studio_jobs and now - p.stat().st_mtime > STUDIO_TTL:
+                shutil.rmtree(p, ignore_errors=True)
+
+
+@app.on_event("startup")
+async def _studio_cleanup_loop():
+    async def loop():
+        while True:
+            _studio_cleanup()
+            await asyncio.sleep(300)
+    asyncio.create_task(loop())
+
+
+async def _run(args: list[str], timeout: int, env: dict | None = None, on_err_line=None) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, env=env)
+    tail = deque(maxlen=40)
+
+    async def read():
+        buf = b""
+        while True:
+            chunk = await proc.stderr.read(4096)
+            if not chunk:
+                break
+            buf += chunk
+            parts = re.split(rb"[\r\n]", buf)
+            buf = parts.pop()
+            for line in parts:
+                s = line.decode(errors="ignore")
+                tail.append(s)
+                if on_err_line:
+                    on_err_line(s)
+    try:
+        await asyncio.wait_for(asyncio.gather(read(), proc.wait()), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return -1, "timeout"
+    return proc.returncode, "\n".join(tail)
+
+
+async def _probe_seconds(path: Path) -> float:
+    proc = await asyncio.create_subprocess_exec("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path),
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await proc.communicate()
+    try:
+        return float(out.decode().strip())
+    except ValueError:
+        return 0.0
+
+
+async def _loudness(path: Path) -> dict:
+    """Integrated loudness (LUFS) and true peak (dBTP) via ffmpeg loudnorm analysis."""
+    proc = await asyncio.create_subprocess_exec("ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
+                                                "loudnorm=I=-14:TP=-1:LRA=11:print_format=json", "-f", "null", "-",
+                                                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    _, err = await asyncio.wait_for(proc.communicate(), 300)
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", err.decode(errors="ignore"))
+    if not m:
+        raise RuntimeError("Could not analyse loudness.")
+    return json.loads(m.group(0))
+
+
+async def _studio_upload(file: UploadFile, jid: str) -> Path:
+    d = STUDIO_DIR / jid
+    d.mkdir(parents=True, exist_ok=True)
+    ext = (Path(file.filename or "").suffix.lower() or ".audio")[:8]
+    src = d / ("source" + re.sub(r"[^.\w]", "", ext))
+    size = 0
+    with src.open("wb") as f:
+        while chunk := await file.read(1 << 20):
+            size += len(chunk)
+            if size > STUDIO_MAX_BYTES:
+                shutil.rmtree(d, ignore_errors=True)
+                raise HTTPException(413, "File is too large. The limit is 40 MB.")
+            f.write(chunk)
+    secs = await _probe_seconds(src)
+    if secs <= 0:
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(400, "This file doesn't look like audio. Try MP3, WAV, M4A or FLAC.")
+    if secs > STUDIO_MAX_SECONDS:
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(400, "Songs up to 10 minutes are supported.")
+    return src
+
+
+def _studio_new_job(request: Request, tool: str, name: str) -> str:
+    _studio_cleanup()
+    ip = _client_ip(request)
+    active = [j for j in _studio_jobs.values() if j["state"] in ("queued", "running")]
+    if any(j["ip"] == ip and j["tool"] == tool for j in active):
+        raise HTTPException(429, "You already have a job running. Please wait for it to finish.")
+    if sum(1 for j in active if j["tool"] == tool) >= STUDIO_MAX_QUEUE:
+        raise HTTPException(503, "The studio is busy right now. Please try again in a few minutes.")
+    jid = uuid.uuid4().hex
+    _studio_jobs[jid] = {"tool": tool, "ip": ip, "state": "queued", "percent": 0, "created": time.time(), "name": name,
+                         "outputs": [], "error": None}
+    return jid
+
+
+def _studio_fail(jid: str, msg: str):
+    j = _studio_jobs.get(jid)
+    if j:
+        j.update(state="error", error=msg, finished=time.time())
+
+
+async def _stems_run(jid: str, src: Path, stems: int):
+    j = _studio_jobs[jid]
+    d = STUDIO_DIR / jid
+    try:
+        async with _stem_sem:
+            j.update(state="running", started=time.time())
+            wav = d / "input.wav"
+            code, _ = await _run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "2", "-ar", "44100", str(wav)], 300)
+            if code != 0:
+                return _studio_fail(jid, "Could not read this audio file.")
+
+            def prog(line: str):
+                m = re.search(r"(\d{1,3})%\|", line)
+                if m:
+                    j["percent"] = min(99, int(m.group(1)))
+            env = {**os.environ, "OMP_NUM_THREADS": DEMUCS_THREADS, "MKL_NUM_THREADS": DEMUCS_THREADS,
+                   "TORCH_HOME": os.environ.get("DEMUCS_TORCH_HOME", "/opt/stems/torch")}
+            args = ["nice", "-n", "10", DEMUCS_PY, "-m", "demucs", "-n", "htdemucs", "-j", "1", "--mp3", "--mp3-bitrate", "320",
+                    "-o", str(d / "out"), "--filename", "{stem}.{ext}"]
+            if stems == 2:
+                args += ["--two-stems", "vocals"]
+            code, tail = await _run([*args, str(wav)], 45 * 60, env=env, on_err_line=prog)
+            if code != 0:
+                print(f"demucs {jid} failed: {tail[-800:]}", flush=True)
+                return _studio_fail(jid, "Separation failed. Please try another file.")
+            outs = []
+            base = d / "out" / "htdemucs"
+            for key in (["vocals", "no_vocals"] if stems == 2 else ["vocals", "drums", "bass", "other"]):
+                p = base / f"{key}.mp3"
+                if p.exists():
+                    p.rename(d / f"{key}.mp3")
+                    outs.append({"file": f"{key}.mp3", "label": _STEM_LABELS[key], "size": (d / f"{key}.mp3").stat().st_size})
+            shutil.rmtree(d / "out", ignore_errors=True)
+            wav.unlink(missing_ok=True)
+            src.unlink(missing_ok=True)
+            if not outs:
+                return _studio_fail(jid, "Separation failed. Please try another file.")
+            j.update(state="done", percent=100, outputs=outs, finished=time.time())
+    except Exception as e:  # noqa: BLE001
+        print(f"stems {jid} crashed: {e!r}", flush=True)
+        _studio_fail(jid, "Separation failed. Please try again.")
+
+
+@app.post("/studio/stems")
+async def studio_stems(request: Request, file: UploadFile = File(...), stems: int = Form(2)):
+    if stems not in (2, 4):
+        raise HTTPException(400, "Choose 2 or 4 stems.")
+    jid = _studio_new_job(request, "stem-splitter", file.filename or "song")
+    try:
+        src = await _studio_upload(file, jid)
+    except HTTPException:
+        _studio_jobs.pop(jid, None)
+        raise
+    _studio_count("stem-splitter")
+    asyncio.create_task(_stems_run(jid, src, stems))
+    return {"job": jid}
+
+
+async def _master_run(jid: str, src: Path, preset: str, target: float):
+    j = _studio_jobs[jid]
+    d = STUDIO_DIR / jid
+    try:
+        async with _master_sem:
+            j.update(state="running", started=time.time(), percent=10)
+            before = await _loudness(src)
+            chain = MASTER_PRESETS[preset]
+            j["percent"] = 35
+            tmp = d / "eq.wav"
+            code, tail = await _run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "2", "-af", chain, "-ar", "48000",
+                                     "-c:a", "pcm_f32le", str(tmp)], 600)
+            if code != 0:
+                print(f"master {jid} chain failed: {tail[-500:]}", flush=True)
+                return _studio_fail(jid, "Mastering failed. Please try another file.")
+            m = await _loudness(tmp)
+            j["percent"] = 60
+            ln = (f"loudnorm=I={target}:TP=-1.2:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+                  f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
+            post = f"{ln},alimiter=limit=0.89:attack=5:release=50:level=disabled,aresample=44100,aformat=sample_fmts=s16:channel_layouts=stereo"
+            wav = d / "mastered.wav"
+            code, tail = await _run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-af", post, "-c:a", "pcm_s16le", str(wav)], 600)
+            tmp.unlink(missing_ok=True)
+            if code != 0:
+                print(f"master {jid} loudnorm failed: {tail[-500:]}", flush=True)
+                return _studio_fail(jid, "Mastering failed. Please try another file.")
+            j["percent"] = 85
+            mp3 = d / "mastered.mp3"
+            await _run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "libmp3lame", "-b:a", "320k", str(mp3)], 600)
+            after = await _loudness(wav)
+            src.unlink(missing_ok=True)
+            outs = [{"file": "mastered.mp3", "label": "MP3 320 kbps", "size": mp3.stat().st_size},
+                    {"file": "mastered.wav", "label": "WAV 16-bit", "size": wav.stat().st_size}]
+            j.update(state="done", percent=100, outputs=outs, finished=time.time(),
+                     report={"beforeLufs": float(before["input_i"]), "beforeTp": float(before["input_tp"]),
+                             "afterLufs": float(after["input_i"]), "afterTp": float(after["input_tp"])})
+    except Exception as e:  # noqa: BLE001
+        print(f"master {jid} crashed: {e!r}", flush=True)
+        _studio_fail(jid, "Mastering failed. Please try again.")
+
+
+@app.post("/studio/master")
+async def studio_master(request: Request, file: UploadFile = File(...), preset: str = Form("warmth"), target: str = Form("-14")):
+    if preset not in MASTER_PRESETS or target not in MASTER_TARGETS:
+        raise HTTPException(400, "Unknown preset or loudness target.")
+    jid = _studio_new_job(request, "audio-mastering", file.filename or "song")
+    try:
+        src = await _studio_upload(file, jid)
+    except HTTPException:
+        _studio_jobs.pop(jid, None)
+        raise
+    _studio_count("audio-mastering")
+    asyncio.create_task(_master_run(jid, src, preset, MASTER_TARGETS[target]))
+    return {"job": jid}
+
+
+@app.get("/studio/job/{jid}")
+async def studio_job(jid: str):
+    j = _studio_jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "This job has expired. Please upload the file again.")
+    ahead = 0
+    if j["state"] == "queued":
+        ahead = sum(1 for x in _studio_jobs.values() if x["tool"] == j["tool"] and x["state"] in ("queued", "running")
+                    and x["created"] < j["created"])
+    return {"state": j["state"], "percent": j["percent"], "error": j["error"], "ahead": ahead,
+            "outputs": [{"file": o["file"], "label": o["label"], "size": o["size"]} for o in j["outputs"]], "report": j.get("report")}
+
+
+@app.get("/studio/file/{jid}/{name}")
+async def studio_file(jid: str, name: str):
+    j = _studio_jobs.get(jid)
+    if not j or j["state"] != "done" or not re.fullmatch(r"[0-9a-f]{32}", jid) or name not in {o["file"] for o in j["outputs"]}:
+        raise HTTPException(404, "This file has expired. Please process the song again.")
+    base = re.sub(r"[^\w .()-]+", "_", Path(j["name"]).stem.encode("ascii", "ignore").decode()).strip()[:80] or "song"
+    path = STUDIO_DIR / jid / name
+    return FileResponse(path, media_type="audio/mpeg" if name.endswith(".mp3") else "audio/wav",
+                        filename=f"{base} - {Path(name).stem.replace('no_vocals', 'instrumental')}{path.suffix}")
+
+
+# Suno: public song pages expose title, artist and cover; audio comes from the public clip API.
+
+SUNO_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+async def _suno_clip(url: str) -> dict:
+    raw = (url or "").strip()
+    m = SUNO_ID.search(raw)
+    if not m and re.match(r"^(https?://)?(www\.)?suno\.com/s/[\w-]+", raw):
+        try:
+            r = await client.get(raw if raw.startswith("http") else "https://" + raw, follow_redirects=True, timeout=15)
+            m = SUNO_ID.search(str(r.url)) or SUNO_ID.search(r.text[:20000])
+        except httpx.HTTPError:
+            m = None
+    if not m or ("suno" not in raw.lower() and not SUNO_ID.fullmatch(raw)):
+        raise HTTPException(400, "Paste a suno.com song link, like https://suno.com/song/…")
+    sid = m.group(0)
+    hit = cache_get("suno:" + sid)
+    if hit:
+        return hit
+    try:
+        r = await client.get(f"https://studio-api.prod.suno.com/api/clip/{sid}", timeout=15)
+    except httpx.HTTPError:
+        raise HTTPException(502, "Suno didn't answer. Please try again.")
+    if r.status_code == 404:
+        raise HTTPException(404, "Song not found. Make sure the song is public.")
+    if r.status_code != 200:
+        raise HTTPException(502, "Could not read this song from Suno. Please try again.")
+    d = r.json()
+    if d.get("is_public") is False or d.get("is_trashed") or d.get("status") != "complete":
+        raise HTTPException(404, "This song is private or not finished yet.")
+    # Only plain public files. Suno's protected stream (encoded "m4a-opus" media_urls, "/api/forbidden"
+    # audio_url) is not a download and is never decoded or worked around.
+    audio = d.get("audio_url") or ""
+    if not audio.startswith("https://") or "forbidden" in audio:
+        audio = next((x.get("url") for x in d.get("media_urls") or []
+                      if str(x.get("url", "")).startswith("https://") and not x.get("encoding")
+                      and x.get("content_type") in ("mp3", "m4a", "aac", "wav")), "")
+    meta = d.get("metadata") or {}
+    info = {"id": sid, "title": d.get("title") or "Untitled", "artist": d.get("display_name") or d.get("handle") or "",
+            "handle": d.get("handle") or "", "cover": d.get("image_large_url") or d.get("image_url") or "",
+            "tags": d.get("display_tags") or meta.get("tags", "")[:200], "duration": meta.get("duration"),
+            "model": d.get("major_model_version") or "", "audio": audio}
+    cache_set("suno:" + sid, info, 1800)
+    return info
+
+
+@app.get("/studio/suno")
+async def studio_suno(url: str):
+    info = await _suno_clip(url)
+    return {**{k: v for k, v in info.items() if k != "audio"}, "audio": bool(info["audio"])}
+
+
+_suno_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+@app.get("/studio/suno/file")
+async def studio_suno_file(id: str, fmt: str = "mp3"):
+    if fmt not in ("mp3", "wav", "cover") or not SUNO_ID.fullmatch(id or ""):
+        raise HTTPException(400, "Bad request.")
+    info = await _suno_clip(id)
+    name = re.sub(r"[^\w .()-]+", "_", info["title"].encode("ascii", "ignore").decode()).strip()[:80] or "suno-song"
+    if fmt == "cover":
+        if not info["cover"]:
+            raise HTTPException(404, "This song has no cover art.")
+        r = await client.get(info["cover"], timeout=20)
+        if r.status_code != 200 or not r.headers.get("content-type", "").startswith("image/"):
+            raise HTTPException(502, "Could not download the cover art.")
+        _studio_count("suno-downloader")
+        return Response(r.content, media_type=r.headers["content-type"], headers={
+            "Content-Disposition": f'attachment; filename="{name} - cover.jpg"', "Cache-Control": "no-store"})
+    if not info["audio"]:
+        raise HTTPException(404, "Suno doesn't offer a public download for this song. If it's your song, download it from your Suno library.")
+    d = STUDIO_DIR / f"suno-{id}"
+    out = d / f"song.{fmt}"
+    async with _suno_locks[id]:
+        if not out.exists():
+            d.mkdir(parents=True, exist_ok=True)
+            src = d / "source.audio"
+            if not src.exists():
+                try:
+                    async with client.stream("GET", info["audio"], timeout=60) as r:
+                        if r.status_code != 200:
+                            raise HTTPException(502, "Could not download this song from Suno.")
+                        size = 0
+                        with src.open("wb") as f:
+                            async for chunk in r.aiter_bytes():
+                                size += len(chunk)
+                                if size > 80 * 1024 * 1024:
+                                    raise HTTPException(413, "This song is too large.")
+                                f.write(chunk)
+                except httpx.HTTPError:
+                    src.unlink(missing_ok=True)
+                    raise HTTPException(502, "Could not download this song from Suno.")
+            codec = ["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3", "-metadata", f"title={info['title']}",
+                     "-metadata", f"artist={info['artist']}"] if fmt == "mp3" else ["-c:a", "pcm_s16le", "-ar", "44100"]
+            tmp = d / f"tmp.{fmt}"
+            code, tail = await _run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vn", *codec, str(tmp)], 300)
+            if code != 0:
+                print(f"suno {id} convert failed: {tail[-400:]}", flush=True)
+                src.unlink(missing_ok=True)
+                raise HTTPException(502, "Could not convert this song. Please try again.")
+            tmp.rename(out)
+    os.utime(d)
+    _studio_count("suno-downloader")
+    return FileResponse(out, media_type="audio/mpeg" if fmt == "mp3" else "audio/wav", filename=f"{name}.{fmt}")
+
+
+@app.post("/studio/count")
+async def studio_count(body: dict):
+    tool = str(body.get("tool", ""))
+    if tool not in STUDIO_TOOLS:
+        raise HTTPException(400, "Unknown tool.")
+    _studio_count(tool)
+    return {"ok": True}
+
+
+# Distribution requests: saved in auth.db, listed in /admin; admins can change the status but never delete.
+
+DIST_STATUSES = ("new", "contacted", "in-progress", "released", "declined")
+
+
+def _dist_init():
+    with _db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS dist_requests (id INTEGER PRIMARY KEY, created REAL NOT NULL, ip TEXT,
+            name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT, artist TEXT NOT NULL, title TEXT NOT NULL, release_type TEXT,
+            tracks INTEGER, language TEXT, genre TEXT, release_date TEXT, link TEXT, ai_used TEXT, message TEXT,
+            status TEXT NOT NULL DEFAULT 'new', note TEXT NOT NULL DEFAULT '')""")
+
+
+_dist_init()
+
+
+@app.post("/studio/distribution")
+async def studio_distribution(request: Request, body: dict):
+    if body.get("website"):  # honeypot
+        return {"ok": True}
+    name, artist, title = clean(body.get("name"), 80), clean(body.get("artist"), 80), clean(body.get("title"), 120)
+    email = clean(body.get("email"), 120).lower()
+    if not name or not artist or not title:
+        raise HTTPException(400, "Please fill your name, artist name and song title.")
+    if not EMAIL_RE.match(email):
+        raise HTTPException(400, "Please enter a valid email address.")
+    if not body.get("rights"):
+        raise HTTPException(400, "Please confirm that you own the rights to this music.")
+    link = clean(body.get("link"), 400)
+    if link and not re.match(r"^https?://", link):
+        raise HTTPException(400, "The audio link must start with http:// or https://")
+    rtype = body.get("releaseType") if body.get("releaseType") in ("Single", "EP", "Album") else "Single"
+    ai = body.get("aiUsed") if body.get("aiUsed") in ("No", "Partly", "Fully") else "No"
+    try:
+        tracks = max(1, min(50, int(body.get("tracks") or 1)))
+    except (TypeError, ValueError):
+        tracks = 1
+    ip = _client_ip(request)
+    with _db() as con:
+        recent = con.execute("SELECT COUNT(*) FROM dist_requests WHERE ip = ? AND created > ?", (ip, time.time() - 3600)).fetchone()[0]
+        if recent >= 5:
+            raise HTTPException(429, "Too many requests from your connection. Please try again later.")
+        cur = con.execute("""INSERT INTO dist_requests (created, ip, name, email, phone, artist, title, release_type, tracks, language,
+            genre, release_date, link, ai_used, message) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                          (time.time(), ip, name, email, clean(body.get("phone"), 30), artist, title, rtype, tracks,
+                           clean(body.get("language"), 40), clean(body.get("genre"), 40), clean(body.get("releaseDate"), 20),
+                           link, ai, clean(body.get("message"), 1500)))
+        rid = cur.lastrowid
+    _studio_count("music-distribution")
+    try:
+        esc = html_lib.escape
+        await send_mail([{"email": e} for e in sorted(ADMIN_EMAILS)], f"New release request #{rid}: {title} – {artist}",
+                        mail_html("New music release request", [f"<b>{esc(title)}</b> by <b>{esc(artist)}</b> ({rtype}, {tracks} track(s))",
+                                  f"From: {esc(name)} · {esc(email)} · {esc(clean(body.get('phone'), 30))}",
+                                  "Open the admin panel to see the full request."],
+                                  (("Open admin panel", f"{SITE_URL}/admin")), footer="tools.bainslamusic.com · Release your music"),
+                        reply_to={"email": email}, sender_name="Bainsla Tools")
+    except Exception as e:  # noqa: BLE001
+        print(f"distribution mail failed: {e!r}", flush=True)
+    return {"ok": True, "id": rid}
+
+
+@app.get("/admin/distribution")
+async def admin_distribution(request: Request, page: int = 1):
+    require_admin(request)
+    page = max(1, page)
+    with _db() as con:
+        total = con.execute("SELECT COUNT(*) FROM dist_requests").fetchone()[0]
+        rows = con.execute("SELECT * FROM dist_requests ORDER BY created DESC LIMIT 50 OFFSET ?", ((page - 1) * 50,)).fetchall()
+    keys = ("id", "created", "name", "email", "phone", "artist", "title", "release_type", "tracks", "language", "genre",
+            "release_date", "link", "ai_used", "message", "status", "note")
+    return {"total": total, "page": page, "items": [{k: r[k] for k in keys} for r in rows]}
+
+
+@app.post("/admin/distribution/{rid}")
+async def admin_distribution_update(request: Request, rid: int, body: dict):
+    require_admin(request)
+    status = body.get("status")
+    if status not in DIST_STATUSES:
+        raise HTTPException(400, "Unknown status.")
+    with _db() as con:
+        cur = con.execute("UPDATE dist_requests SET status = ?, note = ? WHERE id = ?", (status, clean(body.get("note"), 500), rid))
+        if not cur.rowcount:
+            raise HTTPException(404, "Request not found.")
+    return {"ok": True}

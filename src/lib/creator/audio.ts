@@ -74,6 +74,25 @@ export function ffmpegRun(inputs: { name: string; data: Blob }[], args: string[]
   return job;
 }
 
+/** Run ffmpeg.wasm on one input with a null output and return its log (e.g. loudnorm measurements). */
+export function ffmpegLog(input: Blob, args: string[]): Promise<string> {
+  const job = queue.then(async () => {
+    const ff = await getFFmpeg();
+    const lines: string[] = [];
+    const off = ff.onLog((m) => lines.push(m));
+    try {
+      await ff.writeFile("input", new Uint8Array(await input.arrayBuffer()));
+      await ff.exec(["-hide_banner", "-nostats", "-i", "input", ...args, "-f", "null", "-"]);
+    } finally {
+      off();
+      await ff.deleteFile("input").catch(() => undefined);
+    }
+    return lines.join("\n");
+  });
+  queue = job.catch(() => undefined);
+  return job;
+}
+
 export function mimeOf(name: string) {
   const ext = name.split(".").pop()?.toLowerCase();
   return ext === "wav" ? "audio/wav" : ext === "mp3" ? "audio/mpeg" : ext === "zip" ? "application/zip" : "application/octet-stream";

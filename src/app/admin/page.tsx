@@ -14,7 +14,28 @@ type Stats = {
   downloads: number;
   thumbnails: number;
   activeDownloads: number;
+  studio?: Record<string, number>;
+  studioActive?: number;
+  distRequests?: number;
+  distNew?: number;
 };
+
+type DistRequest = {
+  id: number; created: number; name: string; email: string; phone: string; artist: string; title: string; release_type: string;
+  tracks: number; language: string; genre: string; release_date: string; link: string; ai_used: string; message: string; status: string; note: string;
+};
+
+const STUDIO_LABELS: [string, string][] = [
+  ["stem-splitter", "Stem Studio jobs"],
+  ["audio-mastering", "Mastering jobs"],
+  ["audio-normalizer", "Normalizer batches"],
+  ["track-analyzer", "Tracks analyzed"],
+  ["suno-lyrics-formatter", "Lyrics formatted"],
+  ["remix-variations", "Remix sets made"],
+  ["suno-downloader", "Suno downloads"],
+  ["music-distribution", "Release requests"],
+];
+const DIST_STATUSES = ["new", "contacted", "in-progress", "released", "declined"];
 
 const fmtTime = (t: number | null) =>
   t ? new Date(t * 1000).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
@@ -27,6 +48,7 @@ export default function AdminPage() {
   const [page, setPage] = useState(1);
   const [list, setList] = useState<{ total: number; items: User[] } | null>(null);
   const [err, setErr] = useState("");
+  const [dist, setDist] = useState<{ total: number; items: DistRequest[] } | null>(null);
 
   useEffect(() => {
     if (me === null) router.replace("/login?next=/admin");
@@ -37,6 +59,7 @@ export default function AdminPage() {
       const [s, l] = await Promise.all([apiGet<Stats>("/admin/stats"), apiGet<{ total: number; items: User[] }>("/admin/users", { q, page })]);
       setStats(s);
       setList(l);
+      apiGet<{ total: number; items: DistRequest[] }>("/admin/distribution").then(setDist).catch(() => undefined);
       setErr("");
     } catch (e) {
       setErr((e as Error).message);
@@ -55,6 +78,15 @@ export default function AdminPage() {
       const { user } = await apiPost<{ user: User }>(`/admin/users/${u.id}/block`, { blocked: !u.blocked });
       setList((l) => l && { ...l, items: l.items.map((x) => (x.id === user.id ? user : x)) });
       load();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }
+
+  async function setDistStatus(r: DistRequest, status: string) {
+    try {
+      await apiPost(`/admin/distribution/${r.id}`, { status, note: r.note });
+      setDist((d) => d && { ...d, items: d.items.map((x) => (x.id === r.id ? { ...x, status } : x)) });
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -103,6 +135,42 @@ export default function AdminPage() {
             <div className="mt-1 text-2xl sm:text-3xl font-extrabold text-gray-900">{v === undefined ? "…" : fmtNum(v)}</div>
           </div>
         ))}
+      </div>
+
+      <h2 className="text-xl font-bold text-gray-900 mb-4">Audio Studio usage {stats?.studioActive ? <span className="text-sm text-orange-600 font-semibold">· {stats.studioActive} job(s) running now</span> : null}</h2>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-10">
+        {STUDIO_LABELS.map(([k, label]) => (
+          <div key={k} className="rounded-2xl bg-white border border-gray-200 p-4 sm:p-5 shadow-sm">
+            <div className="text-xs sm:text-sm font-semibold text-gray-500">{label}</div>
+            <div className="mt-1 text-2xl sm:text-3xl font-extrabold text-gray-900">{stats ? fmtNum(stats.studio?.[k] ?? 0) : "…"}</div>
+          </div>
+        ))}
+      </div>
+
+      <h2 className="text-xl font-bold text-gray-900 mb-4">
+        Distribution requests {dist && <span className="text-gray-400 font-semibold">({fmtNum(dist.total)})</span>}
+        {!!stats?.distNew && <span className="ml-2 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-700">{stats.distNew} new</span>}
+      </h2>
+      <div className="space-y-3 mb-10">
+        {dist?.items.map((r) => (
+          <div key={r.id} className="rounded-2xl border border-gray-200 bg-white p-4 text-sm">
+            <div className="flex flex-wrap items-start gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="font-bold text-gray-900 break-words">#{r.id} · {r.title} — {r.artist}</div>
+                <div className="text-gray-600 break-all">{r.name} · <a href={`mailto:${r.email}`} className="text-purple-700 hover:underline">{r.email}</a>{r.phone ? ` · ${r.phone}` : ""}</div>
+                <div className="text-gray-500 mt-1">
+                  {r.release_type} · {r.tracks} song(s){r.language ? ` · ${r.language}` : ""}{r.genre ? ` · ${r.genre}` : ""}{r.release_date ? ` · release ${r.release_date}` : ""} · AI used: {r.ai_used} · {fmtTime(r.created)}
+                </div>
+                {r.link && <a href={r.link} target="_blank" rel="noopener noreferrer nofollow" className="text-purple-700 hover:underline break-all">{r.link}</a>}
+                {r.message && <p className="mt-1 text-gray-700 whitespace-pre-wrap break-words">{r.message}</p>}
+              </div>
+              <select value={r.status} onChange={(e) => setDistStatus(r, e.target.value)} className="input-field !w-auto !py-1.5 text-sm" aria-label={`Status of request ${r.id}`}>
+                {DIST_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+          </div>
+        ))}
+        {dist && !dist.items.length && <p className="rounded-2xl border border-gray-200 bg-white px-4 py-6 text-center text-gray-500">No distribution requests yet.</p>}
       </div>
 
       <div className="flex flex-wrap items-center gap-3 mb-4">

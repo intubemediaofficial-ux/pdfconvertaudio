@@ -8,6 +8,7 @@ function createFFmpegProxy() {
   let msgId = 0;
   const resolvers: Record<number, (v: unknown) => void> = {};
   const rejecters: Record<number, (v: unknown) => void> = {};
+  const logListeners = new Set<(message: string) => void>();
 
   function send(type: string, data: unknown, transfer: Transferable[] = []): Promise<unknown> {
     return new Promise((resolve, reject) => {
@@ -28,6 +29,10 @@ function createFFmpegProxy() {
       );
       worker = new Worker(workerURL, { type: undefined as unknown as WorkerType });
       worker.onmessage = ({ data: { id, type, data } }) => {
+        if (type === "LOG") {
+          logListeners.forEach((fn) => fn(String(data?.message ?? "")));
+          return;
+        }
         if (type === "LOAD") {
           loaded = true;
           resolvers[id]?.(data);
@@ -50,6 +55,10 @@ function createFFmpegProxy() {
     },
     deleteFile(path: string) {
       return send("DELETE_FILE", { path });
+    },
+    onLog(fn: (message: string) => void) {
+      logListeners.add(fn);
+      return () => logListeners.delete(fn);
     },
     exec(args: string[]) {
       return send("EXEC", { args, timeout: -1 });

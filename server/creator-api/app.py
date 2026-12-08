@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import signal
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -2133,13 +2134,65 @@ def _studio_cleanup():
                 shutil.rmtree(p, ignore_errors=True)
 
 
+def _job_save(jid: str):
+    """Keep job state on disk so queued/finished jobs survive an API restart."""
+    j, d = _studio_jobs.get(jid), STUDIO_DIR / jid
+    if not j or not d.is_dir():
+        return
+    try:
+        tmp = d / "job.json.tmp"
+        tmp.write_text(json.dumps(j))
+        tmp.replace(d / "job.json")
+    except OSError:
+        pass
+
+
+def _studio_resume():
+    if not STUDIO_DIR.is_dir():
+        return
+    for p in STUDIO_DIR.glob("*/job.json"):
+        jid = p.parent.name
+        try:
+            j = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if not re.fullmatch(r"[0-9a-f]{32}", jid) or j.get("tool") not in ("stem-splitter", "audio-mastering"):
+            continue
+        if j.get("state") in ("done", "error"):
+            _studio_jobs[jid] = j
+            continue
+        src = next(iter(sorted(p.parent.glob("source*"))), None)
+        params = j.get("params") or {}
+        if not src or not params:
+            continue
+        shutil.rmtree(p.parent / "out", ignore_errors=True)
+        j.update(state="queued", percent=0)
+        _studio_jobs[jid] = j
+        print(f"studio: resuming {j['tool']} job {jid}", flush=True)
+        if j["tool"] == "stem-splitter":
+            asyncio.create_task(_stems_run(jid, src, int(params.get("stems", 2))))
+        else:
+            asyncio.create_task(_master_run(jid, src, str(params.get("preset")), float(params.get("target", -14.0))))
+
+
 @app.on_event("startup")
 async def _studio_cleanup_loop():
+    _studio_resume()
+
     async def loop():
         while True:
             _studio_cleanup()
             await asyncio.sleep(300)
     asyncio.create_task(loop())
+
+
+class _Interrupted(Exception):
+    """A studio subprocess was stopped by a service stop/restart; the job resumes on the next start."""
+
+
+def _check_interrupted(proc):
+    if proc.returncode is not None and -proc.returncode in (signal.SIGTERM, signal.SIGINT):
+        raise _Interrupted()
 
 
 async def _run(args: list[str], timeout: int, env: dict | None = None, on_err_line=None) -> tuple[int, str]:
@@ -2166,6 +2219,7 @@ async def _run(args: list[str], timeout: int, env: dict | None = None, on_err_li
         proc.kill()
         await proc.wait()
         return -1, "timeout"
+    _check_interrupted(proc)
     return proc.returncode, "\n".join(tail)
 
 
@@ -2185,6 +2239,7 @@ async def _loudness(path: Path, target: float = -14.0, tp: float = -1.0) -> dict
                                                 f"loudnorm=I={target}:TP={tp}:LRA=11:print_format=json", "-f", "null", "-",
                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     _, err = await asyncio.wait_for(proc.communicate(), 300)
+    _check_interrupted(proc)
     m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", err.decode(errors="ignore"))
     if not m:
         raise RuntimeError("Could not analyse loudness.")
@@ -2232,6 +2287,7 @@ def _studio_fail(jid: str, msg: str):
     j = _studio_jobs.get(jid)
     if j:
         j.update(state="error", error=msg, finished=time.time())
+        _job_save(jid)
 
 
 async def _stems_run(jid: str, src: Path, stems: int):
@@ -2268,10 +2324,13 @@ async def _stems_run(jid: str, src: Path, stems: int):
                     outs.append({"file": f"{key}.mp3", "label": _STEM_LABELS[key], "size": (d / f"{key}.mp3").stat().st_size})
             shutil.rmtree(d / "out", ignore_errors=True)
             wav.unlink(missing_ok=True)
-            src.unlink(missing_ok=True)
             if not outs:
                 return _studio_fail(jid, "Separation failed. Please try another file.")
             j.update(state="done", percent=100, outputs=outs, finished=time.time())
+            _job_save(jid)
+            src.unlink(missing_ok=True)
+    except _Interrupted:
+        print(f"stems {jid} interrupted by shutdown; will resume", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"stems {jid} crashed: {e!r}", flush=True)
         _studio_fail(jid, "Separation failed. Please try again.")
@@ -2288,6 +2347,8 @@ async def studio_stems(request: Request, file: UploadFile = File(...), stems: in
         _studio_jobs.pop(jid, None)
         raise
     _studio_count("stem-splitter")
+    _studio_jobs[jid]["params"] = {"stems": stems}
+    _job_save(jid)
     asyncio.create_task(_stems_run(jid, src, stems))
     return {"job": jid}
 
@@ -2322,12 +2383,15 @@ async def _master_run(jid: str, src: Path, preset: str, target: float):
             mp3 = d / "mastered.mp3"
             await _run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "libmp3lame", "-b:a", "320k", str(mp3)], 600)
             after = await _loudness(wav)
-            src.unlink(missing_ok=True)
             outs = [{"file": "mastered.mp3", "label": "MP3 320 kbps", "size": mp3.stat().st_size},
                     {"file": "mastered.wav", "label": "WAV 16-bit", "size": wav.stat().st_size}]
             j.update(state="done", percent=100, outputs=outs, finished=time.time(),
                      report={"beforeLufs": float(before["input_i"]), "beforeTp": float(before["input_tp"]),
                              "afterLufs": float(after["input_i"]), "afterTp": float(after["input_tp"])})
+            _job_save(jid)
+            src.unlink(missing_ok=True)
+    except _Interrupted:
+        print(f"master {jid} interrupted by shutdown; will resume", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"master {jid} crashed: {e!r}", flush=True)
         _studio_fail(jid, "Mastering failed. Please try again.")
@@ -2344,6 +2408,8 @@ async def studio_master(request: Request, file: UploadFile = File(...), preset: 
         _studio_jobs.pop(jid, None)
         raise
     _studio_count("audio-mastering")
+    _studio_jobs[jid]["params"] = {"preset": preset, "target": MASTER_TARGETS[target]}
+    _job_save(jid)
     asyncio.create_task(_master_run(jid, src, preset, MASTER_TARGETS[target]))
     return {"job": jid}
 

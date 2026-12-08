@@ -391,7 +391,7 @@ export function AudioNormalizer() {
         const m = await measureLoudness(rows[i].file, t);
         if (!Number.isFinite(Number(m.input_i)) || Number(m.input_i) < -70) throw new Error("This file is silent.");
         const ln = `loudnorm=I=${t}:TP=-1:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`;
-        const out = await ffmpegRun([{ name: "input", data: rows[i].file }], ["-i", "input", "-vn", "-af", `${ln},aresample=44100`, ...(fmt === "mp3" ? ["-c:a", "libmp3lame", "-b:a", "320k"] : codecArgs("wav"))], `output.${fmt}`);
+        const out = await ffmpegRun([{ name: "input", data: rows[i].file }], ["-i", "input", "-vn", "-af", `${ln},aresample=44100,alimiter=limit=0.89:attack=5:release=50:level=disabled`, ...(fmt === "mp3" ? ["-c:a", "libmp3lame", "-b:a", "320k"] : codecArgs("wav"))], `output.${fmt}`);
         patch(i, { state: "done", before: Number(m.input_i), tp: Number(m.input_tp), out });
       } catch (e) {
         patch(i, { state: "error", error: (e as Error).message });

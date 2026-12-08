@@ -2311,7 +2311,7 @@ async def _master_run(jid: str, src: Path, preset: str, target: float):
             j["percent"] = 60
             ln = (f"loudnorm=I={target}:TP=-1.2:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
                   f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
-            post = f"{ln},alimiter=limit=0.89:attack=5:release=50:level=disabled,aresample=44100,aformat=sample_fmts=s16:channel_layouts=stereo"
+            post = f"{ln},aresample=44100,alimiter=limit=0.87:attack=5:release=50:level=disabled,aformat=sample_fmts=s16:channel_layouts=stereo"
             wav = d / "mastered.wav"
             code, tail = await _run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-af", post, "-c:a", "pcm_s16le", str(wav)], 600)
             tmp.unlink(missing_ok=True)

@@ -690,7 +690,7 @@ export function TrackAnalyzer() {
       const res: Analysis = { bpm, bpmConf: confidence, key: detectKey(x, b.sampleRate), lufs, peak: 20 * Math.log10(peak || 1e-9), intro, dur, x, sr: b.sampleRate,
         hook15: bestWindow(rms, Math.min(15, dur), from, dur), hook30: bestWindow(rms, Math.min(30, dur), from, dur) };
       setA(res);
-      setStart(res.hook15);
+      setStart(len === 30 ? res.hook30 : res.hook15);
       track("track-analyzer");
     } catch (e) {
       setErr((e as Error).message || "Could not read this audio file.");

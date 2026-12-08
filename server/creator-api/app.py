@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import signal
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -2185,6 +2186,15 @@ async def _studio_cleanup_loop():
     asyncio.create_task(loop())
 
 
+class _Interrupted(Exception):
+    """A studio subprocess was stopped by a service stop/restart; the job resumes on the next start."""
+
+
+def _check_interrupted(proc):
+    if proc.returncode is not None and -proc.returncode in (signal.SIGTERM, signal.SIGINT):
+        raise _Interrupted()
+
+
 async def _run(args: list[str], timeout: int, env: dict | None = None, on_err_line=None) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, env=env)
     tail = deque(maxlen=40)
@@ -2209,6 +2219,7 @@ async def _run(args: list[str], timeout: int, env: dict | None = None, on_err_li
         proc.kill()
         await proc.wait()
         return -1, "timeout"
+    _check_interrupted(proc)
     return proc.returncode, "\n".join(tail)
 
 
@@ -2228,6 +2239,7 @@ async def _loudness(path: Path, target: float = -14.0, tp: float = -1.0) -> dict
                                                 f"loudnorm=I={target}:TP={tp}:LRA=11:print_format=json", "-f", "null", "-",
                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     _, err = await asyncio.wait_for(proc.communicate(), 300)
+    _check_interrupted(proc)
     m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", err.decode(errors="ignore"))
     if not m:
         raise RuntimeError("Could not analyse loudness.")
@@ -2317,6 +2329,8 @@ async def _stems_run(jid: str, src: Path, stems: int):
                 return _studio_fail(jid, "Separation failed. Please try another file.")
             j.update(state="done", percent=100, outputs=outs, finished=time.time())
             _job_save(jid)
+    except _Interrupted:
+        print(f"stems {jid} interrupted by shutdown; will resume", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"stems {jid} crashed: {e!r}", flush=True)
         _studio_fail(jid, "Separation failed. Please try again.")
@@ -2376,6 +2390,8 @@ async def _master_run(jid: str, src: Path, preset: str, target: float):
                      report={"beforeLufs": float(before["input_i"]), "beforeTp": float(before["input_tp"]),
                              "afterLufs": float(after["input_i"]), "afterTp": float(after["input_tp"])})
             _job_save(jid)
+    except _Interrupted:
+        print(f"master {jid} interrupted by shutdown; will resume", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"master {jid} crashed: {e!r}", flush=True)
         _studio_fail(jid, "Mastering failed. Please try again.")

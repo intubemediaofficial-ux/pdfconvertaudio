@@ -2030,7 +2030,7 @@ async def auth_reset(body: dict):
         if not u or u["blocked"]:
             raise HTTPException(400, "This OTP has expired. Please ask for a new one.")
         con.execute("DELETE FROM otps WHERE email = ?", (email,))
-        for k in [k for k in _login_fails if k.endswith("|" + email)]:
+        for k in [k for k in _login_fails if k.split("|", 1)[1] == email]:
             del _login_fails[k]
         con.execute("DELETE FROM sessions WHERE user_id = ?", (u["id"],))
         con.execute("UPDATE users SET pw = ? WHERE id = ?", (_hash_pw(pw), u["id"]))

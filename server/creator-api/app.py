@@ -1943,9 +1943,9 @@ LOGIN_MAX_FAILS, LOGIN_LOCK_SECONDS = 10, 15 * 60
 
 
 @app.post("/auth/login")
-async def auth_login(body: dict):
+async def auth_login(request: Request, body: dict):
     email, pw = _valid_email(body.get("email")), str(body.get("password") or "")
-    now, fails = time.time(), _login_fails[email]
+    now, fails = time.time(), _login_fails[f"{_client_ip(request)}|{email}"]
     while fails and fails[0] < now - LOGIN_LOCK_SECONDS:
         fails.popleft()
     if len(fails) >= LOGIN_MAX_FAILS:
@@ -1959,6 +1959,8 @@ async def auth_login(body: dict):
             if len(_login_fails) > 5000:
                 for k in [k for k, v in _login_fails.items() if not v or v[-1] < now - LOGIN_LOCK_SECONDS]:
                     del _login_fails[k]
+                if len(_login_fails) > 5000:
+                    _login_fails.clear()
             raise HTTPException(401, "Wrong email or password.")
         fails.clear()
         if u["blocked"]:
@@ -2028,7 +2030,8 @@ async def auth_reset(body: dict):
         if not u or u["blocked"]:
             raise HTTPException(400, "This OTP has expired. Please ask for a new one.")
         con.execute("DELETE FROM otps WHERE email = ?", (email,))
-        _login_fails.pop(email, None)
+        for k in [k for k in _login_fails if k.endswith("|" + email)]:
+            del _login_fails[k]
         con.execute("DELETE FROM sessions WHERE user_id = ?", (u["id"],))
         con.execute("UPDATE users SET pw = ? WHERE id = ?", (_hash_pw(pw), u["id"]))
         u = con.execute("SELECT * FROM users WHERE id = ?", (u["id"],)).fetchone()

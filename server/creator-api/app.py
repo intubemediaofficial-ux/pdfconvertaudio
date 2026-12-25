@@ -908,22 +908,35 @@ async def ai_generate(request: Request):
 # ---------------------------------------------------------------- image proxy
 
 
+def _is_allowed_img_host(url: str) -> bool:
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or p.port not in (None, 80, 443):
+        return False
+    host = (p.hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in IMG_HOSTS) or host.endswith(".ggpht.com")
+
+
 @app.get("/img")
 async def img(url: str, name: str = ""):
-    host = urlparse(url).hostname or ""
-    if not any(host == h or host.endswith("." + h) for h in IMG_HOSTS) and not host.endswith(".ggpht.com"):
+    if not _is_allowed_img_host(url):
         raise HTTPException(400, "Only YouTube images are allowed.")
-    r = await client.get(url)
-    if r.status_code != 200:
+    status, ctype, body, final_url, truncated = await _safe_fetch(
+        url, "Mozilla/5.0 (compatible; BainslaTools/1.0)", 15 * 1024 * 1024, accept="image/*,*/*;q=0.8"
+    )
+    if not _is_allowed_img_host(final_url):
+        raise HTTPException(400, "Only YouTube images are allowed.")
+    if status != 200:
         raise HTTPException(404, "Image not available in this size.")
-    ctype = r.headers.get("content-type", "image/jpeg")
+    if truncated:
+        raise HTTPException(413, "Image too large.")
+    ctype = (ctype or "image/jpeg").split(";", 1)[0].strip().lower()
     if not ctype.startswith("image/"):
         raise HTTPException(400, "Not an image.")
     headers = {"Cache-Control": "public, max-age=86400"}
     if name:
         safe = re.sub(r"[^\w.-]+", "_", name)[:100]
         headers["Content-Disposition"] = f'attachment; filename="{safe}"'
-    return Response(r.content, media_type=ctype, headers=headers)
+    return Response(body, media_type=ctype, headers=headers)
 
 
 # ---------------------------------------------------------------- any-link artwork (Spotify, Apple Music, JioSaavn, SoundCloud, ...)

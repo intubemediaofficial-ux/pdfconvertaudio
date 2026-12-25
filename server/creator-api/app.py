@@ -1938,15 +1938,29 @@ async def auth_signup(body: dict):
         return _login_response(con, u["id"], {"user": _public_user(u)})
 
 
+_login_fails: dict[str, deque] = defaultdict(deque)
+LOGIN_MAX_FAILS, LOGIN_LOCK_SECONDS = 10, 15 * 60
+
+
 @app.post("/auth/login")
 async def auth_login(body: dict):
     email, pw = _valid_email(body.get("email")), str(body.get("password") or "")
+    now, fails = time.time(), _login_fails[email]
+    while fails and fails[0] < now - LOGIN_LOCK_SECONDS:
+        fails.popleft()
+    if len(fails) >= LOGIN_MAX_FAILS:
+        raise HTTPException(429, "Too many wrong passwords. Please wait 15 minutes or use “Forgot password”.")
     with _db() as con:
         u = con.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         if u and not u["pw"]:
             raise HTTPException(400, "No password is set for this account yet. Use “Forgot password” to get an OTP on your email.")
         if not u or not _check_pw(pw, u["pw"]):
+            fails.append(now)
+            if len(_login_fails) > 5000:
+                for k in [k for k, v in _login_fails.items() if not v or v[-1] < now - LOGIN_LOCK_SECONDS]:
+                    del _login_fails[k]
             raise HTTPException(401, "Wrong email or password.")
+        fails.clear()
         if u["blocked"]:
             raise HTTPException(403, "This account has been blocked. Please contact support.")
         return _login_response(con, u["id"], {"user": _public_user(u)})
@@ -2014,6 +2028,7 @@ async def auth_reset(body: dict):
         if not u or u["blocked"]:
             raise HTTPException(400, "This OTP has expired. Please ask for a new one.")
         con.execute("DELETE FROM otps WHERE email = ?", (email,))
+        _login_fails.pop(email, None)
         con.execute("DELETE FROM sessions WHERE user_id = ?", (u["id"],))
         con.execute("UPDATE users SET pw = ? WHERE id = ?", (_hash_pw(pw), u["id"]))
         u = con.execute("SELECT * FROM users WHERE id = ?", (u["id"],)).fetchone()

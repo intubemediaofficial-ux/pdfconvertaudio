@@ -1494,7 +1494,7 @@ async def _ytdlp_json_once(vid: str) -> dict:
 
 async def _ytdlp_json_run(vid: str) -> dict:
     proc = await asyncio.create_subprocess_exec(
-        YTDLP, *YTDLP_NET, "-J", "--no-warnings", "--no-playlist", "--ignore-no-formats-error", f"https://www.youtube.com/watch?v={vid}",
+        YTDLP, *YTDLP_NET, "-J", "--no-playlist", "--ignore-no-formats-error", f"https://www.youtube.com/watch?v={vid}",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
